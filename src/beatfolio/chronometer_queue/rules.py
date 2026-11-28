@@ -1,6 +1,7 @@
 from math import ceil, isfinite
 from .contracts import watch_Candidate
 from ..balance_signals.service import watch_feature_facts, watch_scaled_inputs
+from ..calibration_policy.service import watch_classify_band
 
 
 def watch_demand_and_limits(readings, prediction, band):
@@ -23,16 +24,31 @@ def watch_demand_and_limits(readings, prediction, band):
             watch_priority_beatfolio, tuple(watch_reasons))
 
 
-def watch_judge(ticket, signal, mapping, support, model):
+def watch_judge(ticket, signal, mapping, support, model, policy=None):
     raw = model.predict(signal.number)
-    prediction = mapping.apply(raw)
-    band = mapping.band(raw)
+    if policy is None:
+        prediction = mapping.apply(raw)
+        band = mapping.band(raw)
+        watch_band_reasons = ()
+    else:
+        # 校准依据按姿态切换：样本足够用本班分姿态修正，否则回退全台校准。
+        prediction = policy.apply(ticket.area, raw)
+        band = policy.band(ticket.area, raw)
+        watch_band_reasons = policy.basis_for(ticket.area).reasons
     if not isfinite(prediction):
         raise ValueError('预测应为有限值')
     request, watch_deadline, threshold, watch_priority, watch_errors = watch_demand_and_limits(ticket.readings, prediction, band)
     watch_reasons = watch_errors + support.reasons
-    if mapping.status in {'NO_LABELS', 'SINGLE_CLASS', 'LOW_SUPPORT'}:
-        watch_reasons += ('CALIBRATION_REVIEW',)
-    return watch_Candidate(ticket.reference, ticket.area, round(prediction,6), tuple(round(v,6) for v in band),
-                     max(1,ceil(request)), round(watch_priority,8), watch_reasons, threshold,
-                     tuple(watch_feature_facts(ticket.readings)), watch_deadline, ticket.revision)
+    if policy is None:
+        if mapping.status in {'NO_LABELS', 'SINGLE_CLASS', 'LOW_SUPPORT'}:
+            watch_reasons += ('CALIBRATION_REVIEW',)
+    else:
+        watch_reasons += watch_band_reasons
+        # 校准区间跨过复测线转人工覆核；区间整段在线下不占恒温台名额。
+        watch_verdict = watch_classify_band(ticket.reference, ticket.area, band, threshold)
+        if watch_verdict.position == 'CROSSES_CUTOFF':
+            watch_reasons += watch_verdict.reasons
+    return watch_Candidate(ticket.reference, ticket.area, round(prediction,6),
+                     tuple(round(v,6) for v in band),
+                     max(1,ceil(request)), round(watch_priority,8), tuple(dict.fromkeys(watch_reasons)),
+                     threshold, tuple(watch_feature_facts(ticket.readings)), watch_deadline, ticket.revision)

@@ -45,3 +45,32 @@ def test_diagnostics_and_records_cite_same_training_window(monkeypatch,tmp_path)
     assert len(watch_horizon['area_impact'])==3
     assert watch_horizon['capacity_sensitivity'][0]['capacity']==0
     assert watch_horizon['timeline']['queued']==watch_horizon['outlier_reasons']['items']
+
+
+def test_calibration_basis_endpoint_and_signed_snapshot(monkeypatch,tmp_path):
+    monkeypatch.setenv('DECISION_LOG',str(tmp_path/'basis.db'))
+    watch_client=TestClient(app)
+    basis=watch_client.get('/api/calibration-basis').json()
+    assert {item['area'] for item in basis['policy']['areas']}==set(['冠位台','面上台','面下台'])
+    assert all('offset' in item and 'late_samples' in item for item in basis['policy']['areas'])
+    assert {item['position'] for item in basis['band_routing']} <= {
+        'ABOVE_CUTOFF','CROSSES_CUTOFF','BELOW_CUTOFF'}
+    report=watch_client.get('/api/plan').json()['report']
+    # 跨线单据必须进入人工复核，且区间全在线下的单据不占名额。
+    routing={item['reference']:item['position'] for item in report['band_routing']}
+    for row in report['queue']:
+        position=routing[row['reference']]
+        if position=='CROSSES_CUTOFF':
+            assert row['state']=='manual' and row['units']==0
+        if position=='BELOW_CUTOFF':
+            assert row['units']==0
+    payload={'capacity':report['scenario']['capacity'],'unavailable':report['scenario']['unavailable'],
+             'fingerprint':report['fingerprint'],'operator':'依据复核员',
+             'key':'basis-replay','expected_revision':0}
+    issued=watch_client.post('/api/issue',json=payload).json()
+    signed=watch_client.get('/api/issued/'+str(issued['revision'])).json()
+    # 已签名单据仍能查到当时依据。
+    assert signed['report']['evidence']['calibration_policy']==basis['policy']
+    detail=watch_client.get('/api/records/'+report['queue'][0]['reference']).json()
+    assert detail['calibration_basis']['area']==report['queue'][0]['area']
+    assert detail['band_verdict']['position']==routing[report['queue'][0]['reference']]

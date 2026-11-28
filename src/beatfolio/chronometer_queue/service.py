@@ -2,25 +2,42 @@ from collections import Counter
 from .contracts import watch_Placement
 from .rules import watch_judge, watch_demand_and_limits
 from .solver import watch_ranking, watch_reconcile
+from ..calibration_policy.service import watch_classify_band
 from ..profile import watch_AREA_NAMES
 
 
-def watch_build_plan(candidates, budget, excluded=()):
+def watch_band_routes(candidates, policy=None):
+    """逐单计算校准区间相对复测线的位置（供容量编排与人工覆核共用）。"""
+    if policy is None:
+        return {}
+    return {watch_item.reference: watch_classify_band(
+        watch_item.reference, watch_item.area, watch_item.band, watch_item.cutoff)
+        for watch_item in candidates}
+
+
+def watch_build_plan(candidates, budget, excluded=(), policy=None):
     if not isinstance(budget, int) or isinstance(budget,bool) or not 0 <= budget <= 5000:
         raise ValueError('可用容量须为 0 至 5000 的整数')
     scope = set(excluded)
     if scope.difference(watch_AREA_NAMES):
         raise ValueError('不可用分区不存在')
+    watch_verdicts = watch_band_routes(candidates, policy)
     watch_remaining = budget
     quantities = Counter()
     placements = []
     watch_sequence = 0
     for watch_item in watch_ranking(candidates):
+        watch_verdict = watch_verdicts.get(watch_item.reference)
         if watch_item.reasons:
             watch_placement = watch_Placement(watch_item,'manual',0,None,watch_item.reasons)
+        elif watch_verdict is not None and watch_verdict.position == 'BELOW_CUTOFF':
+            # 校准区间整段在复测线下：不占恒温台名额，转持续观测。
+            watch_placement = watch_Placement(watch_item,'monitor',0,None,('BAND_BELOW_CUTOFF',))
+        elif watch_verdict is not None and watch_verdict.position == 'CROSSES_CUTOFF':
+            watch_placement = watch_Placement(watch_item,'manual',0,None,('BAND_CROSSES_CUTOFF',))
         elif watch_item.area in scope:
             watch_placement = watch_Placement(watch_item,'held',0,None,('AREA_UNAVAILABLE',))
-        elif watch_item.prediction < watch_item.cutoff:
+        elif watch_verdict is None and watch_item.prediction < watch_item.cutoff:
             watch_placement = watch_Placement(watch_item,'monitor',0,None,('BELOW_ACTION_THRESHOLD',))
         elif watch_item.request > watch_remaining:
             watch_placement = watch_Placement(watch_item,'waiting',0,None,('CAPACITY_SHORTFALL',))
@@ -42,13 +59,13 @@ def watch_affected(before, after):
             for watch_item in after.queue if watch_item.state != watch_previous[watch_item.candidate.reference].state or watch_item.units != watch_previous[watch_item.candidate.reference].units]
 
 
-def watch_reserve_sensitivity(candidates, budget, scope):
+def watch_reserve_sensitivity(candidates, budget, scope, policy=None):
     watch_pool = tuple(candidates)
     watch_scenarios = sorted({0, max(0,budget//2), budget, min(5000,budget+max(1,budget//4))})
     watch_previous = None
     watch_output = []
     for watch_tests in watch_scenarios:
-        watch_projected = watch_build_plan(watch_pool,watch_tests,scope)
+        watch_projected = watch_build_plan(watch_pool,watch_tests,scope,policy)
         watch_totals = watch_projected.summary()
         watch_winner = {watch_job.candidate.reference for watch_job in watch_projected.queue if watch_job.state=='scheduled'}
         watch_output.append({'capacity':watch_tests,'used':watch_totals['used'],'remaining':watch_totals['remaining'],
@@ -58,12 +75,12 @@ def watch_reserve_sensitivity(candidates, budget, scope):
     return watch_output
 
 
-def watch_availability_impact(candidates, budget):
+def watch_availability_impact(candidates, budget, policy=None):
     watch_frozen = tuple(candidates)
-    watch_actual = watch_build_plan(watch_frozen,budget)
+    watch_actual = watch_build_plan(watch_frozen,budget,policy=policy)
     watch_studies = []
     for area in watch_AREA_NAMES:
-        watch_withheld = watch_build_plan(watch_frozen,budget,[area])
+        watch_withheld = watch_build_plan(watch_frozen,budget,[area],policy)
         watch_changes = watch_affected(watch_actual,watch_withheld)
         watch_studies.append({'area':area,'released':watch_actual.remaining-watch_withheld.remaining,
                         'affected':len(watch_changes),'released_from_area':dict(watch_actual.area_usage)[area],

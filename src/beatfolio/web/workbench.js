@@ -4,7 +4,12 @@ const $ = id => document.getElementById(id);
 const statusLabels = {scheduled:'已排入',manual:'人工复核',waiting:'等待容量',monitor:'持续观测',held:'分区暂停'};
 const reasonLabels = {AREA_UNAVAILABLE:'分区暂停',CAPACITY_SHORTFALL:'容量不足',BELOW_ACTION_THRESHOLD:'低于处置阈值',
   CAPACITY_RESERVED:'已预留容量',OUTSIDE_READING_ENVELOPE:'读数超出适用范围',AREA_WITHOUT_HISTORY:'分区缺少历史',
-  OUTSIDE_TRAINING_SUPPORT:'超出训练支持',CALIBRATION_REVIEW:'校准样本不足'};
+  OUTSIDE_TRAINING_SUPPORT:'超出训练支持',CALIBRATION_REVIEW:'校准样本不足',
+  BAND_CROSSES_CUTOFF:'校准区间跨过复测线',BAND_BELOW_CUTOFF:'区间全在线下不占名额',
+  AREA_LOW_SUPPORT:'姿态样本不足回退全台',AREA_NO_MATURE_SAMPLE:'姿态无成熟样本回退全台',
+  POSE_ERROR_ELEVATED:'该姿态历史复测误差偏高'};
+const basisLabels = {AREA_CALIBRATED:'本班姿态独立校准',GLOBAL_FALLBACK:'回退全台校准'};
+const bandLabels = {ABOVE_CUTOFF:'区间在线上',CROSSES_CUTOFF:'区间跨过复测线',BELOW_CUTOFF:'区间全在线下'};
 const numbers = new Intl.NumberFormat('zh-CN',{maximumFractionDigits:2});
 let catalog, active, selected = '', revision = 0, serial = 0, operatorKey = '', ready = false;
 
@@ -53,10 +58,15 @@ function table(headers, values) {
 }
 function renderModel() {
   const {evidence}=active;
-  const {validation,calibration,shift}=evidence;
+  const {validation,calibration,shift,calibration_policy:policy}=evidence;
+  const basisRows=policy.areas.map(item=>[item.area,basisLabels[item.basis]||item.basis,
+    item.samples,formatted(item.historical_mae),item.late_samples,
+    item.reasons.map(code=>reasonLabels[code]||code).join(' · ')||'—']);
   $('model-contents').replaceChildren(
     node('p',`${evidence.model.estimator} · 训练 ${evidence.model.training_count} 笔 · 校准 ${calibration.samples} 笔 · 留出 ${validation.count} 笔`),
     node('p',`历史基线 ${formatted(validation.baseline)} · 区间覆盖 ${validation.covered} / ${validation.count} · 分布外 ${shift.outside}`),
+    node('h4',`分姿态校准依据（截止 ${new Date(policy.cutoff).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})}）`),
+    table(['姿态','依据','本班样本','历史误差','晚到排除','提示'],basisRows),
     table(['分区','留出','误差'],validation.strata.map(item=>[item.area,item.n,formatted(item.loss)])),
     table(['漂移特征','PSI','待办'],shift.features.slice(0,4).map(item=>[item.feature,formatted(item.psi),item.live_count])));
 }
@@ -85,8 +95,10 @@ async function inspect(reference){
   const reasons=entry.resolution.map(code=>reasonLabels[code]||code).join(' · ');
   record.replaceChildren(title,node('p',`${statusLabels[entry.state]} · ${reasons}`));
   const evidence=node('dl',undefined,'evidence-grid');
+  const bandNote=active.band_routing?.find(item=>item.reference===reference);
   for(const [term,measure] of [[catalog.outcome,forecast(entry.prediction)],['适用区间',entry.band.map(forecast).join('–')],
-    ['请求 / 预留',`${entry.request} / ${entry.units}`],['处置窗口',`${entry.deadline} 分钟`]]){
+    ['请求 / 预留',`${entry.request} / ${entry.units}`],['处置窗口',`${entry.deadline} 分钟`],
+    ['复测线判定',bandNote?bandLabels[bandNote.position]||bandNote.position:'—']]){
     const group=node('div');group.append(node('dt',term),node('dd',measure));evidence.append(group);
   }
   record.append(evidence);
@@ -99,7 +111,13 @@ async function inspect(reference){
       field.field,formatted(field.raw),formatted(item.sensitivity[pos].difference)])));
     const revisions=node('details');revisions.append(node('summary',`单据修订链（${item.revisions.length}）`));
     revisions.append(table(['版本','状态','到达'],item.revisions.map(rev=>[rev.revision,rev.state,rev.received])));
-    record.append(fields,revisions);
+    const basis=node('details');
+    const b=item.calibration_basis;
+    basis.append(node('summary','当时校准依据'),table(['项目','内容'],[
+      ['依据',basisLabels[b.basis]||b.basis],['本班成熟样本',b.samples],['修正量',formatted(b.offset)],
+      ['残差区间宽',formatted(b.residual_width)],['历史复测误差',formatted(b.historical_mae)],
+      ['晚到排除样本',b.late_samples],['提示',b.reasons.map(code=>reasonLabels[code]||code).join(' · ')||'—']]));
+    record.append(fields,basis,revisions);
   }catch(error){if(requestNumber===serial)record.append(node('p',error.message));}
 }
 function charts(){

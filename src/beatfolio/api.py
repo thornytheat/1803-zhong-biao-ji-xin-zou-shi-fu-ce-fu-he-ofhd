@@ -88,6 +88,10 @@ def watch_record(reference:str):
 def watch_evidence():
     return current().evidence()
 
+@app.get('/api/calibration-basis')
+def watch_calibration_basis():
+    return current().calibration_basis()
+
 @app.get('/api/diagnostics')
 def watch_diagnostics():
     return current().diagnostics()

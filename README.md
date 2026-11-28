@@ -11,6 +11,7 @@ docker compose exec -T app pytest -q
 
 ```sh
 docker compose exec -T app python -m beatfolio.cli evidence
+docker compose exec -T app python -m beatfolio.cli basis
 docker compose exec -T app python -m beatfolio.cli compare --capacity 0
 docker compose down
 ```

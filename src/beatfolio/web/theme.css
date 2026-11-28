@@ -82,6 +82,7 @@ input,select{min-height:37px;padding:4px 8px;border:3px double var(--line);backg
 .paneltop{gap:6px;margin-bottom:9px;align-items:center}
 .paneltop span,.plot-caption{color:var(--ink-soft);font-size:0.712rem}
 .panel h2{font-size:1.056rem;font-weight:600;letter-spacing:0.010em}
+.panel h4{font-size:0.82rem;font-weight:600;margin:12px 0 4px;color:var(--accent)}
 .chart{height:199px;border-block-start:3px double transparent}
 .plot-caption{margin:5.67px 0 8px}
 .queue-tools{gap:7px;padding:4px 0 8px}

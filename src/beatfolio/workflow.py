@@ -10,7 +10,8 @@ from .balance_signals.service import watch_learn_geometry, watch_signal_row, wat
 from .rate_huber.service import watch_fit, watch_paired, watch_local_sensitivity, watch_measurement_uncertainty, watch_grouped_fit_effects, watch_attribution_breakdown, watch_scored_revisions, watch_low_high_accounts
 from .bench_replay.service import watch_calibrate, watch_evaluate, watch_benchmark, watch_audit_residuals, watch_reliability_points, watch_choose_operating_threshold
 from .jewel_variation.service import watch_watch, watch_conditional_population, watch_isolate_mix, watch_paired_historical_reasons, watch_observable_shift_alerts
-from .chronometer_queue.service import watch_build_plan, watch_judge, watch_affected, watch_reserve_sensitivity, watch_availability_impact
+from .chronometer_queue.service import watch_build_plan, watch_judge, watch_affected, watch_reserve_sensitivity, watch_availability_impact, watch_band_routes
+from .calibration_policy.service import watch_build_calibration_policy
 from .atelier_signoff.service import watch_fingerprint
 
 watch_DATA = Path(__file__).resolve().parents[2]/'sample_data'
@@ -36,22 +37,30 @@ class Session:
         self.live_signals = {row.reference:watch_signal_row(row) for row in self.replay.live}
         self.geometry = watch_learn_geometry(watch_training)
         self.model = watch_fit(watch_training)
-        self.calibration = watch_calibrate(watch_paired(self.model,cal_rows),watch_CLASSIFICATION)
+        self.calibration_pairs = watch_paired(self.model,cal_rows)
+        self.calibration = watch_calibrate(self.calibration_pairs,watch_CLASSIFICATION)
         baseline = watch_benchmark([row.target for row in watch_training if not row.censored],watch_CLASSIFICATION)
         self.validation = watch_evaluate(watch_paired(self.model,audit_rows),self.calibration,baseline,watch_CLASSIFICATION)
+        # 校准依据按姿态切换：历史复测误差与样本支持决定分姿态校准或全台回退。
+        self.policy = watch_build_calibration_policy(
+            self.calibration_pairs,self.source.rows,self.clock,self.validation)
         self.shift = watch_watch(watch_training,tuple(self.live_signals.values()),self.geometry)
         self.candidates = tuple(watch_judge(ticket,self.live_signals[ticket.reference],self.calibration,
                                       watch_support_check(self.live_signals[ticket.reference],self.geometry,
-                                                    {row.area for row in watch_training}),self.model)
+                                                    {row.area for row in watch_training}),self.model,self.policy)
                                 for ticket in self.replay.live)
+        self.band_verdicts = watch_band_routes(self.candidates,self.policy)
         self.data_key = watch_fingerprint({'payload':self.source.digest,'window':raw_clock,
-                                     'estimator':self.model.describe(),'policy':'beatfolio-1'})
+                                     'estimator':self.model.describe(),
+                                     'calibration_policy':self.policy.public(),'policy':'beatfolio-2'})
 
     def evidence(self):
         return {'source': {'delivered':self.source.delivery_count,'accepted':len(self.source.rows),
                             'rejected':len(self.source.rejected),'digest':self.source.digest},
                 'replay':watch_embargo_audit(self.replay),'validation':self.validation.public(),
                 'model':self.model.describe(),'calibration':self.calibration.public(),
+                'calibration_policy':self.policy.public(),
+                'band_routing':[self.band_verdicts[item.reference].public() for item in self.candidates],
                 'geometry':self.geometry.inspect(),'shift':self.shift.public(),'as_of':self.clock.scored.isoformat()}
 
     def diagnostics(self):
@@ -70,25 +79,34 @@ class Session:
                 'audited_records':watch_scored_revisions(self.model,self.audit),
                 'conditional_drift':watch_conditional_population(self.shift,self.training,incoming),
                 'composition':watch_isolate_mix(self.training,incoming),
-                'capacity_sensitivity':watch_reserve_sensitivity(self.candidates,watch_BASE_CAPACITY,()),
-                'area_impact':watch_availability_impact(self.candidates,watch_BASE_CAPACITY)}
+                'capacity_sensitivity':watch_reserve_sensitivity(self.candidates,watch_BASE_CAPACITY,(),self.policy),
+                'area_impact':watch_availability_impact(self.candidates,watch_BASE_CAPACITY,self.policy)}
 
     def preview(self, capacity=watch_BASE_CAPACITY, unavailable=()):
         scenario = {'capacity':capacity,'unavailable':sorted(set(unavailable))}
-        plan = watch_build_plan(self.candidates,capacity,scenario['unavailable'])
+        plan = watch_build_plan(self.candidates,capacity,scenario['unavailable'],self.policy)
         key = watch_fingerprint({'source':self.data_key,'scenario':scenario})
         return key, plan, scenario
 
     def document(self, capacity=watch_BASE_CAPACITY, unavailable=()):
         key,plan,scenario = self.preview(capacity,unavailable)
         return {'scenario':scenario,'fingerprint':key,'summary':plan.summary(),
-                'queue':[watch_item.public() for watch_item in plan.queue], 'evidence':self.evidence()}
+                'queue':[watch_item.public() for watch_item in plan.queue],
+                'band_routing':[self.band_verdicts[watch_item.candidate.reference].public()
+                                for watch_item in plan.queue], 'evidence':self.evidence()}
+
+    def calibration_basis(self):
+        return {'policy':self.policy.public(),
+                'band_routing':[watch_item.public() for watch_item in self.band_verdicts.values()],
+                'late_calibration_window':self.replay.calibration.report()['excluded']}
 
     def explain(self, reference):
         source = self.by_reference[reference]
         ticket = next(watch_item for watch_item in self.candidates if watch_item.reference==reference)
         return {**ticket.public(),'record':source.public(),
                 'revisions':watch_revision_chain(self.source.rows,reference,self.clock.scored),
+                'calibration_basis':self.policy.basis_for(ticket.area).public(),
+                'band_verdict':self.band_verdicts[reference].public(),
                 'sensitivity':watch_local_sensitivity(self.model,self.live_signals[reference]),
                 'measurement_bounds':watch_measurement_uncertainty(self.model,watch_perturbation_paths(source,self.geometry)),
                 'importance':watch_attribution_breakdown(self.model,self.live_signals[reference]),

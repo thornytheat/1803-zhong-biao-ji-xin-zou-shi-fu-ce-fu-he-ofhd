@@ -11,7 +11,7 @@ def watch_main(arguments=None):
     watch_command.add_argument('--source',type=Path,default=watch_DEFAULT_INPUT)
     watch_command.add_argument('--clock',type=Path,default=watch_DEFAULT_CLOCK)
     watch_actions = watch_command.add_subparsers(dest='command',required=True)
-    for name in ('evidence','rejections'):
+    for name in ('evidence','rejections','basis'):
         watch_actions.add_parser(name)
     for name in ('plan','compare','export'):
         watch_task = watch_actions.add_parser(name)
@@ -26,6 +26,8 @@ def watch_main(arguments=None):
         session = Session(watch_config.source,watch_config.clock)
         if watch_config.command=='evidence':
             report=session.evidence()
+        elif watch_config.command=='basis':
+            report=session.calibration_basis()
         elif watch_config.command=='rejections':
             report=session.rejection_manifest()
         elif watch_config.command=='record':

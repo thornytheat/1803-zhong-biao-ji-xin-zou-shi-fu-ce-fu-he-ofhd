@@ -12,6 +12,7 @@
 | M6 | jewel_variation · 按历史分桶和工位构成报告分布变化 | 机芯走时检验单 | `src/beatfolio/jewel_variation/service.py` | `tests/test_jewel_variation.py` |
 | M7 | chronometer_queue · 按多条状态约束和可用容量形成处置单 | 机芯走时检验单 | `src/beatfolio/chronometer_queue/service.py` | `tests/test_chronometer_queue.py` |
 | M8 | atelier_signoff · 原子签发、并发拦截和 CSV 守恒导出 | 机芯走时检验单 | `src/beatfolio/atelier_signoff/service.py` | `tests/test_atelier_signoff.py` |
+| M9 | calibration_policy · 按姿态历史复测误差与样本支持选择分姿态校准或全台回退，区间跨复测线路由人工覆核 | 机芯走时检验单 | `src/beatfolio/calibration_policy/service.py` | `tests/test_calibration_policy.py` |
 
 ## 陷阱登记
 
@@ -27,9 +28,16 @@
 | TRAP-44 | 分布外警戒转人工 | 显式边界验证与可定位回执 | `src/beatfolio/balance_signals/service.py` | `tests/test_balance_signals.py::test_ood_can_veto_a_high_point_forecast` |
 | TRAP-53 | 逐笔与批量推断一致 | 显式边界验证与可定位回执 | `src/beatfolio/rate_huber/service.py` | `tests/test_rate_huber.py::test_batch_and_singleton_agree` |
 | TRAP-54 | 上游变化更新预览指纹 | 显式边界验证与可定位回执 | `src/beatfolio/atelier_signoff/service.py` | `tests/test_atelier_signoff.py::test_changed_input_rejects_old_preview` |
+| TRAP-55 | 全台校准盖住个别姿态偏差，样本太少时单独校准又不稳 | 最小样本支持下分姿态校准，不足显式回退全台并留原因 | `src/beatfolio/calibration_policy/service.py` | `tests/test_calibration_policy.py::test_sparse_pose_falls_back_to_global_calibration` |
+| TRAP-56 | 校准截止后入账的晚到样本混入本班校准 | 时间窗回放只认截止前入账，晚到样本仅在依据中计数留痕 | `src/beatfolio/calibration_policy/service.py` | `tests/test_calibration_policy.py::test_late_samples_after_cutoff_never_enter_calibration` |
+| TRAP-57 | 校准区间跨过复测线时自动排产会误占名额 | 跨线转人工覆核、整段线下不占名额，区间位置随签名单据快照留存 | `src/beatfolio/chronometer_queue/service.py` | `tests/test_calibration_policy.py::test_plan_holds_band_routing_invariants` |
 
 ## 对账与不变量规则
 
 - 恒温台可用分钟 = 已预留量 + 剩余量。
 - 预览绑定输入数据、建模结果和容量参数。签发凭当前版本比较并返回可回放快照。
 - 原始交付数量等于接收笔数和隔离笔数之和。
+- 校准依据按姿态独立选择：本班成熟样本达到最小支持（8 笔）用分姿态修正，否则回退全台校准并挂 `CALIBRATION_REVIEW`。
+- 校准截止（`calibration_end`）后入账的样本不进入本班校准，只在姿态依据的 `late_samples` 留痕。
+- 校准区间跨过复测线的机芯转人工覆核且不占名额；区间整段在线下转持续观测、同样不占名额。
+- 校准依据快照与区间判定写入预览指纹和签发文档；源数据更新后旧指纹失效，已签名单据仍可回放当时依据。
